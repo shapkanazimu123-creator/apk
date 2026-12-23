@@ -18,7 +18,12 @@ import java.util.concurrent.Executors
 /** Рисует иконки приложений в форме «сквиркла» (суперэллипс), как в iOS. */
 object IconFactory {
 
-    private val cache = LruCache<String, Bitmap>(160)
+    // Кэш ограничен по объёму памяти, а не по количеству иконок
+    private val cache = object : LruCache<String, Bitmap>(
+        (Runtime.getRuntime().maxMemory() / 12).toInt()
+    ) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
 
     fun peek(app: AppEntry, size: Int): Bitmap? = cache.get("${app.id}@$size")
 
@@ -98,6 +103,25 @@ object IconFactory {
 object IconLoader {
     private val pool: ExecutorService = Executors.newFixedThreadPool(3)
     private val main = Handler(Looper.getMainLooper())
+
+    /** Заранее рисует иконки в фоне, чтобы при открытии экрана они появлялись мгновенно. */
+    fun preload(context: Context, apps: List<AppEntry>, sizePx: Int) {
+        val appCtx = context.applicationContext
+        apps.forEach { app -> pool.execute { IconFactory.get(appCtx, app, sizePx) } }
+    }
+
+    fun loadBitmap(context: Context, app: AppEntry, sizePx: Int, callback: (Bitmap) -> Unit) {
+        val cached = IconFactory.peek(app, sizePx)
+        if (cached != null) {
+            callback(cached)
+            return
+        }
+        val appCtx = context.applicationContext
+        pool.execute {
+            val bmp = IconFactory.get(appCtx, app, sizePx)
+            main.post { callback(bmp) }
+        }
+    }
 
     fun load(context: Context, app: AppEntry, sizePx: Int, target: ImageView) {
         val appCtx = context.applicationContext
